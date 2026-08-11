@@ -188,6 +188,25 @@ python -m eval.run_eval           # Evaluates retrieval configurations & writes 
 
 ---
 
+## 🐳 Docker Deployment
+
+To launch both the FastAPI backend and Next.js frontend in isolated containers:
+
+```bash
+# Set your Groq API key in .env
+echo "GROQ_API_KEY=your_groq_api_key_here" > .env
+
+# Build and start services with Docker Compose
+docker compose up --build -d
+```
+
+The application will be accessible at:
+- **Frontend UI**: `http://localhost:3000`
+- **FastAPI Docs**: `http://localhost:8000/docs`
+
+
+---
+
 ## 📄 License
 
 MIT License. Designed for Multimodal Document Knowledge Intelligence.
