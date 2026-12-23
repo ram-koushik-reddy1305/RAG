@@ -35,6 +35,7 @@ def extract_figures_from_pdf(
     os.makedirs(output_dir, exist_ok=True)
     figures: list[dict] = []
     figure_counter = 0
+    seen_xrefs: set[int] = set()  # logos/watermarks repeat on every page
 
     doc = fitz.open(pdf_path)
     n_pages = min(len(doc), max_pages)
@@ -46,6 +47,9 @@ def extract_figures_from_pdf(
 
         for img in image_list:
             xref = img[0]
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
             try:
                 base_image = doc.extract_image(xref)
             except Exception:

@@ -1,115 +1,147 @@
-"""Server-side document session store with automatic FAISS index disk persistence.
-Saves document indices to backend/_indices/<session_id>/<doc_name>/ so reloading
-previous chat threads or restarting the backend server preserves all indexed documents.
+"""Per-session document store with disk persistence.
+
+Layout: <INDICES_ROOT>/<session_id>/<doc_name>/{text.index,image.index,meta.pkl}
+
+Indices are loaded lazily on first access and kept in memory. If the
+configured embedding model changed since a document was indexed, its
+text vectors are rebuilt from the stored chunks on load, so switching
+models never silently mixes incompatible vector spaces.
 """
 from __future__ import annotations
+
 import os
 import pickle
+import shutil
 import threading
+
 import faiss
 
-_lock = threading.Lock()
+from backend.config import FIGURES_ROOT, INDICES_ROOT
+from indexing.bm25 import BM25Index
+from indexing.embed_text import TEXT_MODEL_NAME, embed_and_index_text
+
+_lock = threading.RLock()
 _sessions: dict[str, dict[str, dict]] = {}
 
-INDICES_ROOT = os.path.join(os.getcwd(), "backend", "_indices")
-os.makedirs(INDICES_ROOT, exist_ok=True)
+_META_KEYS = ("text_meta", "image_meta", "scanned_warning", "kind", "stats", "embed_model")
 
 
-def _save_doc_to_disk(session_id: str, doc_name: str, doc_data: dict) -> None:
+def _safe(component: str) -> str:
+    """Reject path traversal in session ids / doc names."""
+    component = os.path.basename(component.replace("\\", "/"))
+    if component in ("", ".", ".."):
+        raise ValueError("invalid path component")
+    return component
+
+
+def _doc_dir(session_id: str, doc_name: str) -> str:
+    return os.path.join(INDICES_ROOT, _safe(session_id), _safe(doc_name))
+
+
+def _save_doc(session_id: str, doc_name: str, data: dict) -> None:
     try:
-        doc_dir = os.path.join(INDICES_ROOT, session_id, doc_name)
-        os.makedirs(doc_dir, exist_ok=True)
-
-        # Save text FAISS index if present
-        if doc_data.get("text_index") is not None:
-            faiss.write_index(doc_data["text_index"], os.path.join(doc_dir, "text.index"))
-        
-        # Save image FAISS index if present
-        if doc_data.get("image_index") is not None:
-            faiss.write_index(doc_data["image_index"], os.path.join(doc_dir, "image.index"))
-
-        # Save metadata dict
-        meta_to_save = {
-            "text_meta": doc_data.get("text_meta", []),
-            "image_meta": doc_data.get("image_meta", []),
-            "scanned_warning": doc_data.get("scanned_warning", False),
-        }
-        with open(os.path.join(doc_dir, "meta.pkl"), "wb") as f:
-            pickle.dump(meta_to_save, f)
+        d = _doc_dir(session_id, doc_name)
+        os.makedirs(d, exist_ok=True)
+        for key, fname in (("text_index", "text.index"), ("image_index", "image.index")):
+            path = os.path.join(d, fname)
+            if data.get(key) is not None:
+                faiss.write_index(data[key], path)
+            elif os.path.exists(path):
+                os.remove(path)
+        meta = {k: data.get(k) for k in _META_KEYS}
+        meta["bm25"] = data.get("bm25")
+        with open(os.path.join(d, "meta.pkl"), "wb") as f:
+            pickle.dump(meta, f)
     except Exception as e:
-        print(f"Failed to persist index to disk for {doc_name}: {e}")
+        print(f"[store] failed to persist {doc_name}: {e}")
 
 
-def _load_session_from_disk(session_id: str) -> dict[str, dict]:
-    session_dir = os.path.join(INDICES_ROOT, session_id)
-    if not os.path.exists(session_dir):
-        return {}
+def _load_doc(session_id: str, doc_name: str) -> dict | None:
+    d = _doc_dir(session_id, doc_name)
+    meta_path = os.path.join(d, "meta.pkl")
+    if not os.path.exists(meta_path):
+        return None
+    with open(meta_path, "rb") as f:
+        meta = pickle.load(f)
 
-    docs_dict: dict[str, dict] = {}
-    try:
-        for doc_name in os.listdir(session_dir):
-            doc_dir = os.path.join(session_dir, doc_name)
-            if not os.path.isdir(doc_dir):
-                continue
+    def read(name):
+        p = os.path.join(d, name)
+        return faiss.read_index(p) if os.path.exists(p) else None
 
-            text_index_path = os.path.join(doc_dir, "text.index")
-            image_index_path = os.path.join(doc_dir, "image.index")
-            meta_path = os.path.join(doc_dir, "meta.pkl")
+    data = {
+        "text_index": read("text.index"),
+        "image_index": read("image.index"),
+        "text_meta": meta.get("text_meta") or [],
+        "image_meta": meta.get("image_meta") or [],
+        "scanned_warning": meta.get("scanned_warning", False),
+        "kind": meta.get("kind") or ("pdf" if doc_name.lower().endswith(".pdf") else "image"),
+        "stats": meta.get("stats") or {},
+        "embed_model": meta.get("embed_model"),
+        "bm25": meta.get("bm25"),
+    }
 
-            text_index = faiss.read_index(text_index_path) if os.path.exists(text_index_path) else None
-            image_index = faiss.read_index(image_index_path) if os.path.exists(image_index_path) else None
-
-            meta = {}
-            if os.path.exists(meta_path):
-                with open(meta_path, "rb") as f:
-                    meta = pickle.load(f)
-
-            docs_dict[doc_name] = {
-                "text_index": text_index,
-                "text_meta": meta.get("text_meta", []),
-                "image_index": image_index,
-                "image_meta": meta.get("image_meta", []),
-                "scanned_warning": meta.get("scanned_warning", False),
-            }
-    except Exception as e:
-        print(f"Failed to reload indices from disk for session {session_id}: {e}")
-
-    return docs_dict
+    dirty = False
+    if data["text_meta"] and data["embed_model"] != TEXT_MODEL_NAME:
+        print(f"[store] re-embedding {doc_name} with {TEXT_MODEL_NAME}")
+        data["text_index"], _ = embed_and_index_text(data["text_meta"])
+        data["embed_model"] = TEXT_MODEL_NAME
+        dirty = True
+    if data["text_meta"] and not isinstance(data["bm25"], BM25Index):
+        data["bm25"] = BM25Index([c["text"] for c in data["text_meta"]])
+        dirty = True
+    if dirty:
+        _save_doc(session_id, doc_name, data)
+    return data
 
 
 def get_session(session_id: str) -> dict[str, dict]:
-    """Returns the documents dict for a session, checking disk if not in memory."""
     with _lock:
-        if session_id not in _sessions or not _sessions[session_id]:
-            loaded = _load_session_from_disk(session_id)
-            _sessions[session_id] = loaded
+        if session_id not in _sessions:
+            docs: dict[str, dict] = {}
+            sdir = os.path.join(INDICES_ROOT, _safe(session_id))
+            if os.path.isdir(sdir):
+                for name in sorted(os.listdir(sdir)):
+                    try:
+                        loaded = _load_doc(session_id, name)
+                        if loaded:
+                            docs[name] = loaded
+                    except Exception as e:
+                        print(f"[store] could not load {name}: {e}")
+            _sessions[session_id] = docs
         return _sessions[session_id]
 
 
-def add_document(session_id: str, doc_name: str, doc_data: dict) -> None:
+def add_document(session_id: str, doc_name: str, data: dict) -> None:
+    data.setdefault("embed_model", TEXT_MODEL_NAME)
     with _lock:
-        _sessions.setdefault(session_id, {})[doc_name] = doc_data
-        _save_doc_to_disk(session_id, doc_name, doc_data)
+        get_session(session_id)[doc_name] = data
+        _save_doc(session_id, doc_name, data)
 
 
 def remove_document(session_id: str, doc_name: str) -> bool:
     with _lock:
-        docs = _sessions.get(session_id, {})
-        if doc_name in docs:
-            del docs[doc_name]
+        existed = get_session(session_id).pop(doc_name, None) is not None
+        shutil.rmtree(_doc_dir(session_id, doc_name), ignore_errors=True)
+        shutil.rmtree(os.path.join(FIGURES_ROOT, _safe(session_id), _safe(doc_name)), ignore_errors=True)
+        return existed
 
-        doc_dir = os.path.join(INDICES_ROOT, session_id, doc_name)
-        if os.path.exists(doc_dir):
-            import shutil
-            shutil.rmtree(doc_dir, ignore_errors=True)
 
-        return True
+def remove_session(session_id: str) -> None:
+    with _lock:
+        _sessions.pop(session_id, None)
+        shutil.rmtree(os.path.join(INDICES_ROOT, _safe(session_id)), ignore_errors=True)
+        shutil.rmtree(os.path.join(FIGURES_ROOT, _safe(session_id)), ignore_errors=True)
 
 
 def list_documents(session_id: str) -> list[dict]:
-    """Returns [{doc_name, scanned_warning}, ...] for the sidebar/chips."""
-    session_docs = get_session(session_id)
     return [
-        {"doc_name": name, "scanned_warning": data.get("scanned_warning", False)}
-        for name, data in session_docs.items()
+        {
+            "doc_name": name,
+            "scanned_warning": data.get("scanned_warning", False),
+            "kind": data.get("kind", "pdf"),
+            "pages": data.get("stats", {}).get("pages"),
+            "chunk_count": len(data.get("text_meta") or []),
+            "figure_count": len(data.get("image_meta") or []),
+        }
+        for name, data in get_session(session_id).items()
     ]

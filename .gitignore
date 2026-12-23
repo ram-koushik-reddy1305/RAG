@@ -1,12 +1,24 @@
 .env
+.venv/
+venv/
 __pycache__/
 *.pyc
-eval/fixtures/_extracted_figures/
-eval/fixtures/_bar_chart.png
-eval/fixtures/_pipeline_diagram.png
+
+# runtime data (chat history, indices, extracted figures)
+backend/rag_history.db*
+backend/_indices/
 backend/_figures/
 backend/_uploaded_figures/
+backend/data/
+
+# eval artifacts
+eval/fixtures/benchmark/_figures_src/
+eval/fixtures/benchmark/_extracted/
+eval/.answer_cache/
+
+# frontend
 frontend/node_modules/
+frontend/out/
 frontend/.next/
 frontend/.env.local
-
+frontend/next-env.d.ts

@@ -6,17 +6,20 @@ import os
 import json
 import sqlite3
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "rag_history.db")
+from backend.config import DB_PATH
 
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    # SQLite ignores ON DELETE CASCADE unless this is set per connection.
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def init_db():
     with get_db() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         cursor = conn.cursor()
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS threads (
@@ -46,6 +49,12 @@ def init_db():
                 FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
             )
         """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at)")
+        # Chat owner (see backend/demo.py). Older databases predate the column.
+        cols = {r["name"] for r in cursor.execute("PRAGMA table_info(threads)")}
+        if "owner" not in cols:
+            cursor.execute("ALTER TABLE threads ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_threads_owner ON threads(owner, updated_at)")
         conn.commit()
 
 
@@ -53,23 +62,37 @@ def init_db():
 init_db()
 
 
-def list_threads() -> list[dict]:
+def list_threads(owner: str = "local") -> list[dict]:
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, title, created_at, updated_at FROM threads ORDER BY updated_at DESC")
-        rows = cursor.fetchall()
+        rows = conn.execute(
+            "SELECT id, title, created_at, updated_at FROM threads WHERE owner = ? ORDER BY updated_at DESC",
+            (owner,),
+        ).fetchall()
         return [dict(row) for row in rows]
 
 
-def create_thread(thread_id: str, title: str = "New Chat") -> dict:
+def create_thread(thread_id: str, title: str = "New Chat", owner: str = "local") -> dict:
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "INSERT OR REPLACE INTO threads (id, title, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-            (thread_id, title),
+        conn.execute(
+            "INSERT OR REPLACE INTO threads (id, title, owner, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+            (thread_id, title, owner),
         )
         conn.commit()
         return {"id": thread_id, "title": title}
+
+
+def thread_owner(thread_id: str) -> str | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT owner FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        return row["owner"] if row else None
+
+
+def threads_idle_for(hours: float) -> list[str]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id FROM threads WHERE updated_at < datetime('now', ?)", (f"-{float(hours)} hours",)
+        ).fetchall()
+        return [r["id"] for r in rows]
 
 
 def update_thread_title(thread_id: str, title: str) -> bool:
@@ -87,7 +110,7 @@ def get_thread_messages(thread_id: str) -> list[dict]:
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, sender, text, timestamp, response_json FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+            "SELECT id, sender, text, timestamp, response_json FROM messages WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC",
             (thread_id,),
         )
         rows = cursor.fetchall()
@@ -106,6 +129,19 @@ def get_thread_messages(thread_id: str) -> list[dict]:
                     pass
             results.append(msg)
         return results
+
+
+def get_recent_history(thread_id: str, max_messages: int = 4) -> list[dict]:
+    """Last few turns as [{"role": "user"|"assistant", "content": str}], oldest first."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT sender, text FROM messages WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (thread_id, max_messages),
+        ).fetchall()
+    return [
+        {"role": "user" if r["sender"] == "user" else "assistant", "content": r["text"]}
+        for r in reversed(rows)
+    ]
 
 
 def save_message(thread_id: str, msg: dict) -> None:
@@ -170,6 +206,8 @@ def get_thread_docs(thread_id: str) -> list[str]:
 def delete_thread(thread_id: str) -> bool:
     with get_db() as conn:
         cursor = conn.cursor()
+        cursor.execute("DELETE FROM messages WHERE thread_id = ?", (thread_id,))
+        cursor.execute("DELETE FROM thread_documents WHERE thread_id = ?", (thread_id,))
         cursor.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
         conn.commit()
         return cursor.rowcount > 0

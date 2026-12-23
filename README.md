@@ -1,193 +1,154 @@
-# Multimodal RAG Knowledge Assistant
+# Recall: Multimodal RAG over PDFs and images
 
-An advanced, production-ready **Multimodal Retrieval-Augmented Generation (RAG)** web application built with **Next.js 14**, **FastAPI**, **FAISS**, **SentenceTransformers**, **OpenCLIP**, **SQLite**, and **Groq / Local Ollama LLM**.
+Ask questions across PDFs and images and get **streamed, cited answers**. Every claim links to the exact passage, page, or figure it came from.
 
-Upload multiple PDF documents or images (PNG, JPG, WEBP, etc.) or press **Ctrl+V** anywhere to paste images directly. Ask complex questions and get grounded answers with **text citations, formatted mathematical formulas, and inline visual diagrams/figures**.
+**Stack:** FastAPI · Next.js 15 / React 19 · FAISS · BM25 · `bge-small-en-v1.5` · MiniLM cross-encoder (int8 ONNX Runtime) · OpenCLIP · SQLite · Groq / Ollama
+
+| | Original version | This version |
+|---|---|---|
+| Retrieval | dense only (MiniLM) | **hybrid** dense (bge-small) + BM25, RRF, cross-encoder rerank fused with hybrid rank |
+| Recall@1 (54-question benchmark) | 72.2% | **87.0%** |
+| MRR@10 | 0.819 | **0.920** |
+| Context recall (gold passage reaches the LLM) | n/a | **98.1%** |
+| "Not found" guard | never fired (normalised score ≥ 1.0) | refuses off-topic questions without an LLM call, **0% false refusals** |
+| Multi-doc routing | extra LLM call per question | score-based, **no LLM call**, 100% routing recall |
+| Time to first content | full answer after generation | sources stream in after ~0.3 s retrieval, then tokens |
+| PDF text extraction | pdfplumber, 2 passes | PyMuPDF, 1 pass, **~40× faster** |
+| Follow-up questions | no memory | conversation-aware query rewriting |
+| Citations | free-text | numbered `[n]` chips → source inspector |
+
+All numbers come from `eval/results.md`, which `python -m eval.run_eval` regenerates. See [Evaluation](#evaluation).
 
 ---
 
-## 📐 System Architecture & Project Overflow
+## Architecture
 
 ```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                FRONTEND (Next.js 14)                                   │
-│  - Apple HIG & Pages Design Aesthetics      - Claude-Style Collapsible Sidebar         │
-│  - Clipboard Paste (Ctrl+V) Image Ingestion - Inline Math Formula Formatting           │
-│  - Multiple File Uploads (PDF & Images)     - Copy Buttons & Text Selection (I-beam)   │
-└───────────────────────────────────────────┬────────────────────────────────────────────┘
-                                            │ HTTP / REST API
-                                            ▼
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                 BACKEND (FastAPI)                                      │
-│                                                                                        │
-│  ┌─────────────────────────┐  ┌──────────────────────────┐  ┌───────────────────────┐  │
-│  │   DOCUMENT INGESTION    │  │     VECTOR INDEXING      │  │  DATABASE PERSISTENCE │  │
-│  │ - Text Extraction (PDF) │  │ - SentenceTransformers   │  │ - SQLite Database     │  │
-│  │ - Figure/Image Parser   │  │   (bge-small-en-v1.5)    │  │   (rag_history.db)    │  │
-│  │ - Caption Association   │  │ - OpenCLIP (ViT-B-32)    │  │ - FAISS Disk Storage  │  │
-│  └────────────┬────────────┘  └────────────┬─────────────┘  └───────────┬───────────┘  │
-│               │                            │                            │              │
-│               └────────────────────────────┼────────────────────────────┘              │
-│                                            ▼                                           │
-│  ┌──────────────────────────────────────────────────────────────────────────────────┐  │
-│  │                           HYBRID RETRIEVAL & GENERATION                          │  │
-│  │  1. Document Query Routing  ───> Filter relevant PDFs/Images                     │  │
-│  │  2. Multimodal Vector Search ──> Text Cosine + OpenCLIP Image Cosine             │  │
-│  │  3. Reciprocal Rank Fusion   ───> Combine rank lists (RRF k=60)                  │  │
-│  │  4. Cross-Encoder Reranking  ───> Precision score rerank & context selection     │  │
-│  │  5. LLM Answer Synthesis     ───> Groq Cloud API / Local Ollama / Local Fallback │  │
-│  └──────────────────────────────────────────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────────────────────────────────────────┘
+                 ┌──────────────────────── Ingestion (per upload) ────────────────────────┐
+PDF / image ───► │ PyMuPDF text (1 pass) → sentence-aware chunks (≤180 words, 1-sentence  │
+                 │ overlap, page-exact) → bge-small embeddings → FAISS  +  BM25 index     │
+                 │ PyMuPDF raster figures → dedupe → caption association → CLIP → FAISS   │
+                 │ Uploaded images → (optional) Groq vision description → searchable text │
+                 └────────────────────────────────────────────────────────────────────────┘
+
+question ─► follow-up rewrite (only if it depends on history; fast Qwen model)
+          ─► dense top-20 ─┐
+          ─► BM25 top-20  ─┴► RRF ─► top-12 + each doc's first chunk
+                                  ─► cross-encoder (int8 ONNX) ─► RRF(2×CE rank, hybrid rank)
+                                  ─► routing: keep docs with real evidence
+                                  ─► context: best chunk per routed doc + top-ranked, ≤5
+          ─► CLIP text→image ─► score = CLIP ⊕ relevance of the figure's page text
+          ─► guard: off-topic (CE logit < −9.5 AND cosine < 0.47) → refuse, no LLM call
+          ─► numbered sources → LLM (Groq → Ollama → extractive fallback) ─► SSE stream
 ```
 
-### 🔄 Detailed Data & Request Overflow
+### Design decisions, and the measurements behind them
 
-1. **Document & Image Ingestion Overflow**:
-   - **User Action**: Files are uploaded via drag & drop, file browser dialog, or pasted directly using `Ctrl+V`.
-   - **PDF Processing**: Text chunks are extracted page-by-page. Raster figures are extracted and associated with surrounding caption text.
-   - **Image Processing**: PNG, JPG, WEBP, BMP, GIF, and TIFF files are ingested directly into the visual vector space.
-   - **Indexing**: Text is embedded via `bge-small-en-v1.5` (SentenceTransformers) into a FAISS index. Images are embedded via `ViT-B-32` (OpenCLIP) into a separate FAISS index.
-   - **Persistence**: FAISS vector indices are stored in memory and automatically persisted to disk under `backend/_indices/<session_id>/<doc_name>/`.
-
-2. **Thread & Chat History Overflow**:
-   - **Sidebar Navigation**: Next.js Claude-style sidebar talks to FastAPI `/chat/threads` endpoints.
-   - **SQLite Storage**: Chat threads, message histories, user queries, assistant answers, and document attachment mappings are saved in `backend/rag_history.db`.
-   - **Thread Management**: Supports thread creation, inline thread renaming (`PUT /chat/threads/{id}`), deletion (`DELETE`), and automatic loading of document attachments upon switching threads.
-
-3. **Retrieval & Answer Generation Overflow**:
-   - **Query Routing**: The user query is checked against document summaries to filter target document context.
-   - **Dual Vector Search**: Runs parallel searches across text FAISS index (bi-encoder text similarity) and image FAISS index (OpenCLIP text-to-image similarity).
-   - **Reciprocal Rank Fusion (RRF)**: Merges text and image rank distributions using scale-invariant rank position scoring.
-   - **Reranking**: Reranks top text passages with a cross-encoder model and selects generation context.
-   - **LLM Synthesis**:
-     - *Primary*: Groq Cloud LLM API (`openai/gpt-oss-120b` or `llama-3.3-70b-versatile`).
-     - *Local Option 1*: Local Ollama server (`http://localhost:11434` running `llama3.2`, `mistral`, etc.).
-     - *Local Option 2*: Local Grounded RAG Synthesizer (100% offline fallback formatting structured answers with citations).
-   - **UI Rendering**: Returns grounded markdown text with Apple iOS blue headings, formatted mathematical equations, prominent inline image displays, copy buttons, and I-beam text selection.
+- **Hybrid retrieval.** Dense retrieval misses exact tokens (error codes like `E07`, names, grant IDs): keyword Recall@1 is 81.8%. BM25 gets 100% on those but only 46.9% on paraphrases. RRF fusion keeps both strengths.
+- **Cross-encoder fused with first-stage rank.** The MS-MARCO cross-encoder is precise on keyword-style queries but sometimes scores correct passages for conversational paraphrases near −11 ("Who gets additional stock options?"). Fusing its rank (2× weight) with the hybrid rank gives the best and most stable result: 87.0% R@1 at every candidate count from 8 to 24. With 1× weight, results depended on tie-breaking.
+- **Reranking only 12 candidates.** The sweep showed no quality gain above 12. Reranker cost is linear in candidates, so 12 keeps it at ~140 ms on a laptop CPU.
+- **int8 ONNX reranker.** Same ranking quality as PyTorch fp32 and ~21% lower latency (138 vs 175 ms p50, 12 pairs, i7-1360P). It falls back to PyTorch automatically.
+- **Calibrated guard.** No single cross-encoder threshold separated answerable from unanswerable questions (AUROC 0.87, overlapping ranges). Requiring both a very low cross-encoder logit and low embedding similarity catches clearly off-topic questions with zero false refusals. Near-topic unanswerables are left to the LLM, which is instructed to say "not found".
+- **Routing without an LLM.** The original made a 120B-model call before every multi-document search. Routing now uses reranker evidence plus the top blended hits: 100% routing recall, 1.6 of 4 documents searched on average.
+- **Caption-aware figure ranking.** A figure's score blends CLIP similarity with the cross-encoder relevance of the text on its page, which reuses scores already computed (no extra model pass). Without visual intent in the question, CLIP must also agree, which keeps unrelated charts out of text answers.
+- **Latency.** One query embedding is shared by all documents (the old code re-embedded per document), with an LRU query cache. Models are warmed at startup, the Groq client is reused, and Ollama reachability is cached (an absent Ollama no longer costs a 5 s timeout). Answers stream over SSE, so sources render before the first token.
 
 ---
 
-## ✨ Key Features
+## Features
 
-- 📄 **Multi-File PDF & Image Ingestion**: Upload multiple PDFs and images at once.
-- 📋 **Clipboard Image Paste (`Ctrl+V`)**: Press `Ctrl+V` anywhere to paste images directly from your clipboard.
-- 🎨 **Apple HIG & Pages UI Aesthetics**: Clean warm off-white canvas, blue headings (`#007AFF`), bold term highlights, and custom background pattern options.
-- 💬 **Claude-Style Sidebar**: Persistent chat thread list with three-dots menu on hover (Rename & Delete).
-- 💾 **Dual Persistence Layer**:
-  - SQLite Database (`backend/rag_history.db`) for chat threads & messages.
-  - FAISS Disk Index Persistence (`backend/_indices/`) for vector store reloads across restarts.
-- 🖼️ **Prominent Inline Image References**: Retrieved diagrams and figures render directly inside the answer cards with full-screen lightbox modal expand.
-- 📐 **LaTeX Math Equation Formatting**: Mathematical formulas (`\[ ... \]`, `\frac{}{}`, `\text{}`) render cleanly without raw code brackets.
-- 📋 **Copy Option & I-Beam Selection**: Copy button on all message blocks and native text selection (`select-text`).
-- 🤖 **Flexible LLM Generation**: Supports Groq API, 100% Local Ollama LLM, or 100% Local Offline Grounded Fallback Synthesizer.
+- **Streaming answers** with live stages ("Searching 3 documents…" → "Read 5 sources · writing answer…").
+- **Inline citations:** hover `[n]` for a preview, click it to open the **source inspector** (relevance bar, semantic/keyword ranks, query-term highlighting, figure preview).
+- **Figures in answers:** charts and diagrams retrieved from PDFs are shown next to the text.
+- **Per-chat knowledge base:** select which documents to search; drag & drop, paste (Ctrl+V), multi-upload with progress.
+- **Conversation memory:** follow-ups like "what about the second one?" are rewritten into standalone queries, and the rewrite is shown.
+- **Latency badge** on every answer (retrieval / first token / total, with a per-stage tooltip).
+- Dark/light theme, thread search, rename/delete, `Ctrl+K` new chat, `Esc` closes panels.
+- **Works without any API key:** extractive answers pick the most relevant sentences and cite them.
 
 ---
 
-## 🚀 Quick Start
+## Quick start
 
-### 1. Prerequisites
-- Python 3.9+ (Python 3.10/3.11/3.14 recommended)
-- Node.js 18+ and npm
-
-### 2. Backend Setup
+**Prerequisites:** Python 3.10+ and Node 20+.
 
 ```bash
-# Clone the repository
-git clone https://github.com/charugundlamithunkumar/RagFullStack.git
-cd RagFullStack/RagProject
+# backend (from the repo root)
+python -m venv .venv
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env               # add a free GROQ_API_KEY for synthesized answers
+uvicorn backend.main:app --port 8000
 
-# Create virtual environment
-python -m venv venv
-# On Windows:
-venv\Scripts\activate
-# On Linux/macOS:
-source venv/bin/activate
-
-# Install requirements
-pip install -r requirements.txt -r backend/requirements-web.txt
-
-# (Optional) Set up environment variables
-cp .env.example .env
-# Edit .env and add your GROQ_API_KEY (optional, free at console.groq.com)
-```
-
-### 3. Frontend Setup
-
-```bash
+# frontend (second terminal)
 cd frontend
 npm install
-npm run dev
+npm run dev                        # http://localhost:3000
 ```
 
-### 4. Run Backend Server
+Or with Docker: `docker compose up --build`.
 
-In a second terminal (from `RagProject` root directory):
-```bash
-# On Windows PowerShell:
-$env:OPENBLAS_NUM_THREADS="1"; py -m uvicorn backend.main:app --port 8000
+**LLM options:** Groq (`GROQ_API_KEY`, recommended: free tier; answers with `openai/gpt-oss-120b` at low reasoning effort, rewrites follow-ups and describes uploaded images with `qwen/qwen3.8-27b`, and falls back between the two if one is retired) → local Ollama (`ollama serve`, set `OLLAMA_MODEL`) → extractive mode. Reasoning models' `<think>` blocks are stripped from the stream automatically.
 
-# On Linux/macOS:
-OPENBLAS_NUM_THREADS=1 uvicorn backend.main:app --port 8000
-```
+### Deploy (Hugging Face Spaces, free)
 
-Open **`http://localhost:3000`** in your browser!
-
----
-
-## ⚙️ Configuration & API Keys
-
-| Component | Model / Technology | API Key Required? | Status |
-| :--- | :--- | :--- | :--- |
-| **Text Embeddings** | `bge-small-en-v1.5` (SentenceTransformers) | ❌ **No (100% Local)** | PyTorch local model |
-| **Image Embeddings** | `ViT-B-32` (OpenCLIP) | ❌ **No (100% Local)** | PyTorch local model |
-| **Vector Store** | `FAISS` | ❌ **No (100% Local)** | Local disk + memory index |
-| **Database** | `SQLite3` (`rag_history.db`) | ❌ **No (100% Local)** | Local database file |
-| **LLM Generation** | Groq API (`GROQ_API_KEY`) | ⚠️ **Optional** | Pre-configured in `.env` |
-| **Local LLM** | Ollama (`http://localhost:11434`) | ❌ **No (100% Local)** | `ollama run llama3.2` |
-
----
-
-## 📁 Repository Structure
-
-```
-RagProject/
-├── backend/
-│   ├── main.py                  # FastAPI app entry point & static file mounts
-│   ├── database.py              # SQLite database (rag_history.db) manager
-│   ├── session_store.py         # FAISS vector index store with disk persistence
-│   ├── schemas.py               # Pydantic data models
-│   └── routes/
-│       ├── documents.py         # Upload (PDF/Image) & document management APIs
-│       └── chat.py              # Ask endpoint & chat thread CRUD routes
-├── frontend/
-│   ├── app/
-│   │   ├── page.tsx             # Next.js main UI (Claude sidebar, Ctrl+V, math, copy)
-│   │   └── globals.css          # CSS tokens, Apple HIG styles & markdown styling
-│   ├── lib/
-│   │   ├── api.ts               # Frontend API client
-│   │   ├── session.ts           # Browser session ID helper
-│   │   └── types.ts             # TypeScript interfaces
-│   └── public/                  # Static assets & background patterns
-├── ingestion/                   # PDF text & figure extraction, caption association
-├── indexing/                    # Text (SentenceTransformers) & Image (OpenCLIP) FAISS indexing
-├── retrieval/                   # Query router, FAISS search, RRF fusion, reranker
-├── generation/                  # Answer synthesis (Groq / Ollama / Local Fallback)
-└── eval/                        # Retrieval evaluation suite & reference document fixture
-```
-
----
-
-## 🧪 Evaluation Suite
-
-Run retrieval evaluations against fixed benchmark documents:
+The whole app runs in one container: the Next.js UI is built to static files (`STATIC_EXPORT=1`) and FastAPI serves it next to the API.
 
 ```bash
-python -m eval.generate_fixture   # Builds reference PDF with embedded figures
-python -m eval.run_eval           # Evaluates retrieval configurations & writes eval/results.md
+hf auth login                      # once, with a write token from huggingface.co/settings/tokens
+python scripts/deploy_hf.py        # creates or updates the Space <you>/recall-rag
 ```
+
+Then add `GROQ_API_KEY` under the Space's *Settings → Variables and secrets*. The deploy script uploads an explicit allowlist of files and refuses to upload anything that looks like an API key.
+
+The Space runs in **demo mode** (`DEMO_MODE=1`): each browser gets an anonymous id and sees only its own chats, chats are deleted after 24 hours, and per-visitor/per-IP daily limits protect the shared LLM quota. A **"Try 4 sample documents"** button loads the benchmark PDFs. Local runs are unaffected.
 
 ---
 
-## 📄 License
+## Evaluation
 
-MIT License. Designed for Multimodal Document Knowledge Intelligence.
+```bash
+python -m eval.generate_benchmark   # builds 4 PDFs (20 pages, 6 raster figures) + 68 labelled questions
+python -m eval.run_eval             # ablation + pipeline metrics -> eval/results.md
+```
+
+The benchmark is synthetic on purpose. Every fact is unique and its page is known, and no LLM has seen these documents, so it measures retrieval rather than memorisation. It contains an HR handbook, a research paper, a product manual, and a **same-topic distractor** (another company's policies). All 4 documents are selected for every question. Question types: 22 keyword (codes, names, numbers), 32 paraphrase (deliberately different wording), 8 figure, 6 unanswerable.
+
+See [`eval/results.md`](eval/results.md) for the full tables. Latency is measured on a laptop CPU (i7-1360P) and varies with machine load.
+
+---
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/documents/upload` | multipart `session_id`, `files[]` → per-file stats and ingest time |
+| `GET` | `/documents?session_id=` | documents in a chat |
+| `DELETE` | `/documents/{name}?session_id=` | remove a document (index and figures) |
+| `POST` | `/chat/ask/stream` | **SSE:** `status`, `sources`, `token`…, `done`, `error` |
+| `POST` | `/chat/ask` | same pipeline, single JSON response |
+| `GET/POST/PUT/DELETE` | `/chat/threads…` | thread CRUD and history |
+| `GET` | `/health` | model warm-up state and active LLM provider |
+
+## Repository layout
+
+```
+backend/      FastAPI app, SSE chat route, uploads, SQLite, on-disk index store
+ingestion/    PyMuPDF text + sentence chunking, figure extraction, caption association
+indexing/     bge embeddings + FAISS, BM25, CLIP image index
+retrieval/    hybrid pipeline: fusion, ONNX cross-encoder, routing, guard, figure scoring
+generation/   prompts with numbered citations, query rewriting, Groq/Ollama streaming, extractive fallback
+frontend/     Next.js 15 app: chat, citation chips, source inspector, document bar
+eval/         benchmark generator, ablation runner, results.md
+```
+
+## Known limitations
+
+- The LLM sees figure *captions and page text*, not pixels. Uploaded standalone images get a vision-model description only when a Groq key is set.
+- Vector-drawn diagrams (not embedded rasters) aren't extracted as figures.
+- The guard is calibrated for the default embedding and reranker models. Recalibrate it with `eval/` if you change models.
+- Synthetic benchmark: it's useful for ablations, but it's small. Absolute numbers on real corpora will differ.
+
+## License
+
+MIT

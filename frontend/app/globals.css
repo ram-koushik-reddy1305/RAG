@@ -1,158 +1,132 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/* ---------- design tokens (RGB triplets so Tailwind can apply alpha) ---------- */
 :root {
-  --apple-canvas: #f6f5f0;
-  --apple-white: #ffffff;
-  --apple-border: rgba(60, 60, 67, 0.12);
-  --apple-text-primary: #1c1c1e;
-  --apple-text-secondary: #636366;
-  --apple-[#007AFF]: #007aff;
-  --shadow-ios-sm: 0 2px 8px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02);
-  --shadow-ios-md: 0 8px 24px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
-  --shadow-ios-lg: 0 16px 40px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --bg: 250 250 249;
+  --panel: 255 255 255;
+  --elev: 244 244 245;
+  --line: 228 228 231;
+  --fg: 24 24 27;
+  --muted: 82 82 91;
+  --subtle: 140 140 150;
+  --accent: 79 70 229;
+  --accent-fg: 255 255 255;
+  --ok: 22 163 74;
+  --warn: 217 119 6;
+  --bad: 220 38 38;
+  color-scheme: light;
 }
 
-@layer base {
-  * {
-    box-sizing: border-box;
+.dark {
+  --bg: 12 12 14;
+  --panel: 20 20 23;
+  --elev: 30 30 35;
+  --line: 44 44 52;
+  --fg: 236 236 240;
+  --muted: 170 170 182;
+  --subtle: 115 115 128;
+  --accent: 129 140 248;
+  --accent-fg: 17 17 27;
+  --ok: 74 222 128;
+  --warn: 251 191 36;
+  --bad: 248 113 113;
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-bg text-fg antialiased;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+::selection {
+  background: rgb(var(--accent) / 0.25);
+}
+
+/* thin scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--line)) transparent;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition
+      focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50;
   }
-
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "Inter", sans-serif;
-    background-color: var(--apple-canvas);
-    color: var(--apple-text-primary);
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    letter-spacing: -0.011em;
+  .btn-primary {
+    @apply btn bg-accent text-accent-fg hover:bg-accent/90;
+  }
+  .btn-ghost {
+    @apply btn text-muted hover:bg-elev hover:text-fg;
+  }
+  .btn-outline {
+    @apply btn border border-line bg-panel text-fg hover:bg-elev;
+  }
+  .icon-btn {
+    @apply inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted transition hover:bg-elev hover:text-fg
+      focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 py-1 text-xs text-muted;
+  }
+  .card {
+    @apply rounded-xl border border-line bg-panel;
   }
 }
 
-/* ─── Tom & Jerry Fullscreen Background Pattern ─── */
-.tom-jerry-bg-pattern {
-  background-image: url('/tom_jerry_pattern.png');
-  background-repeat: repeat;
-  background-size: 360px auto;
-  background-position: center;
+/* ---------- markdown answer typography ---------- */
+.prose-answer {
+  @apply text-[15px] leading-7 text-fg;
+}
+.prose-answer > * + * {
+  @apply mt-3;
+}
+.prose-answer h1,
+.prose-answer h2,
+.prose-answer h3,
+.prose-answer h4 {
+  @apply font-semibold tracking-tight text-fg;
+}
+.prose-answer h1 { @apply mt-5 text-xl; }
+.prose-answer h2 { @apply mt-5 text-lg; }
+.prose-answer h3 { @apply mt-4 text-base; }
+.prose-answer h4 { @apply mt-3 text-[15px]; }
+.prose-answer strong { @apply font-semibold text-fg; }
+.prose-answer a:not(.cite) { @apply text-accent underline underline-offset-2; }
+.prose-answer ul { @apply list-disc space-y-1 pl-5 marker:text-subtle; }
+.prose-answer ol { @apply list-decimal space-y-1 pl-5 marker:text-subtle; }
+.prose-answer li > ul,
+.prose-answer li > ol { @apply mt-1; }
+.prose-answer blockquote { @apply border-l-2 border-accent/40 pl-4 text-muted; }
+.prose-answer code:not(pre code) {
+  @apply rounded-md bg-elev px-1.5 py-0.5 font-mono text-[0.85em];
+}
+.prose-answer pre {
+  @apply overflow-x-auto rounded-xl border border-line bg-elev p-4 font-mono text-[13px] leading-6;
+}
+.prose-answer table { @apply w-full border-collapse overflow-hidden rounded-lg text-sm; }
+.prose-answer th { @apply border-b border-line bg-elev px-3 py-2 text-left font-semibold; }
+.prose-answer td { @apply border-b border-line px-3 py-2 align-top; }
+.prose-answer hr { @apply my-5 border-line; }
+.prose-answer .katex-display { @apply my-3 overflow-x-auto overflow-y-hidden py-1; }
+
+/* streaming caret */
+.prose-answer.streaming > :last-child::after,
+.caret::after {
+  content: "";
+  @apply ml-0.5 inline-block h-[1.1em] w-[2px] translate-y-[3px] animate-blink bg-accent;
 }
 
-/* ─── iOS Custom Scrollbars ─── */
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+mark {
+  background: rgb(var(--accent) / 0.18);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
 }
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(142, 142, 147, 0.3);
-  border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(142, 142, 147, 0.5);
-}
-
-/* ─── iOS Glassmorphic Bar ─── */
-.ios-glass {
-  background-color: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border-color: rgba(60, 60, 67, 0.12);
-}
-
-.ios-card {
-  background-color: #ffffff;
-  border: 1px solid rgba(60, 60, 67, 0.08);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.03);
-}
-
-/* ─── Headings in Blue (#007AFF) & Bold terms in Blue ─── */
-.ai-response h1,
-.ai-response h2,
-.ai-response h3,
-.ai-response h4 {
-  color: #007aff;
-  font-weight: 700;
-  letter-spacing: -0.022em;
-  margin-top: 1.25em;
-  margin-bottom: 0.4em;
-  line-height: 1.3;
-}
-
-.ai-response h1 { font-size: 1.4rem; }
-.ai-response h2 { font-size: 1.2rem; }
-.ai-response h3 { font-size: 1.08rem; }
-.ai-response h4 { font-size: 0.98rem; }
-
-.ai-response p {
-  font-size: 0.96rem;
-  line-height: 1.75;
-  color: #1c1c1e;
-  margin-bottom: 0.8em;
-  letter-spacing: -0.01em;
-}
-
-.ai-response strong,
-.ai-response b {
-  color: #007aff;
-  font-weight: 650;
-}
-
-.ai-response ul,
-.ai-response ol {
-  padding-left: 1.5em;
-  margin-bottom: 0.8em;
-}
-
-.ai-response li {
-  font-size: 0.96rem;
-  line-height: 1.75;
-  color: #1c1c1e;
-  margin-bottom: 0.35em;
-}
-
-.ai-response li::marker {
-  color: #007aff;
-  font-weight: 600;
-}
-
-.ai-response code {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.84em;
-  background: rgba(118, 118, 128, 0.12);
-  padding: 0.2em 0.45em;
-  border-radius: 6px;
-  color: #d70015;
-}
-
-.ai-response pre {
-  background: #1c1c1e;
-  color: #f2f2f7;
-  padding: 1.1em 1.3em;
-  border-radius: 16px;
-  overflow-x: auto;
-  font-size: 0.84rem;
-  line-height: 1.6;
-  margin: 0.9em 0;
-}
-
-.ai-response blockquote {
-  border-left: 3.5px solid #007aff;
-  padding-left: 1.1em;
-  margin: 0.9em 0;
-  color: #636366;
-  font-style: italic;
-}
-
-@keyframes pulse-dot {
-  0%, 100% { opacity: 0.35; transform: scale(0.95); }
-  50%      { opacity: 1;    transform: scale(1.2); }
-}
-
-.thinking-dot {
-  animation: pulse-dot 1.2s ease-in-out infinite;
-}
-.thinking-dot:nth-child(2) { animation-delay: 0.2s; }
-.thinking-dot:nth-child(3) { animation-delay: 0.4s; }

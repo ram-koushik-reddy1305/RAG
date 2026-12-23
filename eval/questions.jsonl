@@ -1,0 +1,68 @@
+{"question": "What does error code E07 mean?", "doc": "aquaflow_manual.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "What is error E12 on the AquaFlow controller?", "doc": "aquaflow_manual.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "What does E03 indicate?", "doc": "aquaflow_manual.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "What should I do about E15?", "doc": "aquaflow_manual.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "What is the EXP-8 module?", "doc": "aquaflow_manual.pdf", "page": 1, "modality": "text", "tag": "keyword"}
+{"question": "Which terminals does the rain sensor use, S1 and S2?", "doc": "aquaflow_manual.pdf", "page": [2, 4], "modality": "text", "tag": "keyword"}
+{"question": "Is the controller IP54 rated?", "doc": "aquaflow_manual.pdf", "page": 1, "modality": "text", "tag": "keyword"}
+{"question": "Which battery is the CR2032 used for?", "doc": "aquaflow_manual.pdf", "page": 5, "modality": "text", "tag": "keyword"}
+{"question": "What is extension 4411 used for?", "doc": "orion_handbook.pdf", "page": 5, "modality": "text", "tag": "keyword"}
+{"question": "Who are Maya Okafor and Lars Vint?", "doc": "orion_handbook.pdf", "page": 1, "modality": "text", "tag": "keyword"}
+{"question": "What is Navan used for?", "doc": "orion_handbook.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "Is YubiKey required?", "doc": "orion_handbook.pdf", "page": 5, "modality": "text", "tag": "keyword"}
+{"question": "What is the Calibrated Impact scale?", "doc": "orion_handbook.pdf", "page": 6, "modality": "text", "tag": "keyword"}
+{"question": "What are Focus Fridays?", "doc": "orion_handbook.pdf", "page": 2, "modality": "text", "tag": "keyword"}
+{"question": "What is the EUR 0.30 per kilometre rate for?", "doc": "orion_handbook.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "What is the ColBERTv2 index size on MS MARCO?", "doc": "lumen_paper.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "What grant EP/X01234 funded the work?", "doc": "lumen_paper.pdf", "page": 5, "modality": "text", "tag": "keyword"}
+{"question": "How many A100 GPUs were used for training?", "doc": "lumen_paper.pdf", "page": 3, "modality": "text", "tag": "keyword"}
+{"question": "What is the nDCG@10 of DPR on BEIR?", "doc": "lumen_paper.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "Which university is Ayaka Sato from?", "doc": "lumen_paper.pdf", "page": 1, "modality": "text", "tag": "keyword"}
+{"question": "What does PLAID latency compare to?", "doc": "lumen_paper.pdf", "page": 4, "modality": "text", "tag": "keyword"}
+{"question": "How does Jamf relate to laptops?", "doc": "orion_handbook.pdf", "page": 5, "modality": "text", "tag": "keyword"}
+{"question": "How long can new mothers and fathers stay home with their baby while still being paid?", "doc": "orion_handbook.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "If I don't use all my holidays this year, what happens to them?", "doc": "orion_handbook.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "When do I need a medical certificate for being ill?", "doc": "orion_handbook.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "Can I take an extended break after working here for several years?", "doc": "orion_handbook.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "How much can I spend on food per day when travelling abroad for work?", "doc": "orion_handbook.pdf", "page": 4, "modality": "text", "tag": "paraphrase"}
+{"question": "Do I need my boss's permission before a big purchase?", "doc": "orion_handbook.pdf", "page": 4, "modality": "text", "tag": "paraphrase"}
+{"question": "What seat class can I fly on a long-haul trip?", "doc": "orion_handbook.pdf", "page": 4, "modality": "text", "tag": "paraphrase"}
+{"question": "Am I allowed to work from home permanently?", "doc": "orion_handbook.pdf", "page": 2, "modality": "text", "tag": "paraphrase"}
+{"question": "How am I compensated for working extra hours?", "doc": "orion_handbook.pdf", "page": 2, "modality": "text", "tag": "paraphrase"}
+{"question": "I lost my company phone, what should I do?", "doc": "orion_handbook.pdf", "page": 5, "modality": "text", "tag": "paraphrase"}
+{"question": "How often is my job performance evaluated?", "doc": "orion_handbook.pdf", "page": 6, "modality": "text", "tag": "paraphrase"}
+{"question": "Who gets additional stock options?", "doc": "orion_handbook.pdf", "page": 6, "modality": "text", "tag": "paraphrase"}
+{"question": "How many people work at the company and where are the offices?", "doc": "orion_handbook.pdf", "page": 1, "modality": "text", "tag": "paraphrase"}
+{"question": "How much smaller is the index compared to the previous state of the art?", "doc": "lumen_paper.pdf", "page": [1, 4], "modality": "text", "tag": "paraphrase"}
+{"question": "Why are single-vector retrievers weaker than token-level ones?", "doc": "lumen_paper.pdf", "page": 2, "modality": "text", "tag": "paraphrase"}
+{"question": "How many words of each passage does the system keep?", "doc": "lumen_paper.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "How are the two relevance signals weighted when combined?", "doc": "lumen_paper.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "What happens to quality if the keyword matching part is taken out?", "doc": "lumen_paper.pdf", "page": 5, "modality": "text", "tag": "paraphrase"}
+{"question": "Does the approach work for languages other than English?", "doc": "lumen_paper.pdf", "page": 5, "modality": "text", "tag": "paraphrase"}
+{"question": "How fast does it answer a search on a regular processor?", "doc": "lumen_paper.pdf", "page": [1, 4], "modality": "text", "tag": "paraphrase"}
+{"question": "How was the model trained?", "doc": "lumen_paper.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "How do I connect the controller to my phone?", "doc": "aquaflow_manual.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "Will it water the garden if a storm is predicted?", "doc": "aquaflow_manual.pdf", "page": 3, "modality": "text", "tag": "paraphrase"}
+{"question": "How do I wipe all settings and start over?", "doc": "aquaflow_manual.pdf", "page": 4, "modality": "text", "tag": "paraphrase"}
+{"question": "My router only broadcasts 5 GHz, will the device work?", "doc": "aquaflow_manual.pdf", "page": [1, 4], "modality": "text", "tag": "paraphrase"}
+{"question": "How far away can the valves be from the controller?", "doc": "aquaflow_manual.pdf", "page": 2, "modality": "text", "tag": "paraphrase"}
+{"question": "Where should I install the unit on my wall?", "doc": "aquaflow_manual.pdf", "page": 2, "modality": "text", "tag": "paraphrase"}
+{"question": "How long is the device covered if it breaks?", "doc": "aquaflow_manual.pdf", "page": 5, "modality": "text", "tag": "paraphrase"}
+{"question": "Can it handle more than eight areas of my lawn?", "doc": "aquaflow_manual.pdf", "page": 1, "modality": "text", "tag": "paraphrase"}
+{"question": "How often should I clean the device?", "doc": "aquaflow_manual.pdf", "page": 5, "modality": "text", "tag": "paraphrase"}
+{"question": "How cold can it get before the device stops working properly?", "doc": "aquaflow_manual.pdf", "page": 1, "modality": "text", "tag": "paraphrase"}
+{"question": "How much water does the weather-aware mode save?", "doc": "aquaflow_manual.pdf", "page": 5, "modality": "text", "tag": "paraphrase"}
+{"question": "Show me the chart of headcount by department.", "doc": "orion_handbook.pdf", "page": 1, "modality": "image", "tag": "figure"}
+{"question": "Which department has the most employees? Show the graph.", "doc": "orion_handbook.pdf", "page": 1, "modality": "image", "tag": "figure"}
+{"question": "Show the pie chart of security incident categories.", "doc": "orion_handbook.pdf", "page": 5, "modality": "image", "tag": "figure"}
+{"question": "What share of incidents were phishing? Show the figure.", "doc": "orion_handbook.pdf", "page": 5, "modality": "image", "tag": "figure"}
+{"question": "Show the LUMEN architecture diagram.", "doc": "lumen_paper.pdf", "page": 3, "modality": "image", "tag": "figure"}
+{"question": "Show the plot of nDCG versus number of tokens kept.", "doc": "lumen_paper.pdf", "page": 4, "modality": "image", "tag": "figure"}
+{"question": "Show the wiring diagram for the terminals.", "doc": "aquaflow_manual.pdf", "page": 2, "modality": "image", "tag": "figure"}
+{"question": "Show the chart comparing water use of fixed schedule and Smart Weather.", "doc": "aquaflow_manual.pdf", "page": 5, "modality": "image", "tag": "figure"}
+{"question": "What is the CEO's annual salary?", "doc": null, "page": null, "modality": "text", "tag": "unanswerable"}
+{"question": "Does the controller support Zigbee or Thread?", "doc": null, "page": null, "modality": "text", "tag": "unanswerable"}
+{"question": "What is the dental insurance provider?", "doc": null, "page": null, "modality": "text", "tag": "unanswerable"}
+{"question": "How does LUMEN perform on Chinese datasets like DuReader?", "doc": null, "page": null, "modality": "text", "tag": "unanswerable"}
+{"question": "What is the recipe for a chocolate cake?", "doc": null, "page": null, "modality": "text", "tag": "unanswerable"}
+{"question": "Who won the 2022 football world cup?", "doc": null, "page": null, "modality": "text", "tag": "unanswerable"}

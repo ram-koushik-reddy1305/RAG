@@ -1,16 +1,25 @@
-pdfplumber>=0.11
+# Pipeline
 PyMuPDF>=1.24
-sentence-transformers>=2.7.0
-faiss-cpu
+sentence-transformers>=3.0
 transformers>=4.42
 torch>=2.2
 open_clip_torch>=2.24
+faiss-cpu>=1.8
+onnxruntime>=1.18      # int8 cross-encoder reranker (falls back to PyTorch if missing)
+huggingface_hub>=0.23
 pillow>=10.3
+numpy>=1.26
+
+# LLM providers
 groq>=0.9
 python-dotenv>=1.0
-fastapi
-uvicorn
-python-multipart
+
+# API
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+
+# Benchmark (eval/)
 matplotlib>=3.9
 reportlab>=4.2
-
+pdfplumber>=0.11       # only used to time the old extractor in eval/run_eval.py

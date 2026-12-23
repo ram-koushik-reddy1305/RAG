@@ -1,158 +1,218 @@
-"""Upload endpoint: wraps ingestion + indexing for PDFs and Images (PNG, JPG, WEBP, etc.)
-Supports uploading single or multiple files concurrently.
-"""
+"""Document upload, listing and deletion (PDFs and images)."""
 from __future__ import annotations
+
+import base64
 import os
+import re
 import shutil
 import tempfile
-import uuid
+import time
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
-from ingestion.extract_text import extract_text_from_pdf, total_extracted_char_count
-from ingestion.extract_figures import extract_figures_from_pdf
-from ingestion.associate import associate_captions
-from indexing.embed_text import embed_and_index_text
+from backend.config import FIGURES_ROOT, SAMPLES_DIR
+from backend.demo import charge, check_doc_count, require_owner, visitor_id
+from backend.schemas import DocumentInfo, DocumentListResponse, UploadResponse
+from backend.session_store import add_document, get_session, list_documents, remove_document
+from indexing.bm25 import BM25Index
 from indexing.embed_images import embed_and_index_images
-
-from backend.session_store import add_document, remove_document, list_documents
-from backend.schemas import UploadResponse, DocumentListResponse, DocumentInfo
+from indexing.embed_text import embed_and_index_text
+from ingestion.associate import associate_captions
+from ingestion.extract_figures import extract_figures_from_pdf
+from ingestion.extract_text import extract_pdf
 
 router = APIRouter()
 
-MAX_PAGES = 100
+MAX_PAGES = int(os.environ.get("MAX_PAGES", "300"))
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "50"))
 MIN_TEXT_CHARS_FOR_VALID_DOC = 200
-
-FIGURES_ROOT = os.path.join(os.getcwd(), "backend", "_figures")
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tiff"}
 
 
-def process_single_file(session_id: str, file: UploadFile) -> UploadResponse:
-    filename = file.filename or "uploaded_file"
-    ext = os.path.splitext(filename)[1].lower()
+def _safe_filename(name: str) -> str:
+    name = os.path.basename((name or "").replace("\\", "/"))
+    name = re.sub(r"[^\w.\- ()]+", "_", name).strip(" .")
+    return name or "upload"
 
-    if ext not in ALLOWED_IMAGE_EXTS and ext != ".pdf":
-        raise HTTPException(
-            400, f"Unsupported file type '{ext}'. Only PDF and image files (PNG, JPG, WEBP, etc.) are allowed."
-        )
 
-    # Make temp dir for raw file
-    temp_dir = tempfile.mkdtemp(prefix=f"mmrag_{uuid.uuid4().hex[:8]}_")
-    saved_path = os.path.join(temp_dir, filename)
-
+def _describe_image(path: str) -> str:
+    """Best-effort OCR + description of an uploaded image with a Groq
+    vision model, so image documents become searchable by their content.
+    Returns "" when no key is configured or the call fails."""
+    key = os.environ.get("GROQ_API_KEY", "").strip()
+    model = os.environ.get("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
+    if not key or key == "your_groq_api_key_here":
+        return ""
     try:
-        # Read file content once
-        content = file.file.read()
-        with open(saved_path, "wb") as f:
-            f.write(content)
+        from PIL import Image
+        import io
 
+        img = Image.open(path).convert("RGB")
+        img.thumbnail((1024, 1024))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=85)
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        from generation.llm import _groq
+
+        out = _groq().chat.completions.create(
+            model=model,
+            temperature=0.0,
+            max_tokens=500,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe this image for a search index. Transcribe all visible text verbatim, then describe charts (axes, values, trends), diagrams (components and connections) or scenes. Plain prose, no preamble."},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                ],
+            }],
+        )
+        return (out.choices[0].message.content or "").strip()
+    except Exception as e:
+        print(f"[upload] image description skipped: {e}")
+        return ""
+
+
+def _process_pdf(session_id: str, filename: str, path: str) -> UploadResponse:
+    t0 = time.perf_counter()
+    chunks, char_count = extract_pdf(path, max_pages=MAX_PAGES)
+    import fitz
+
+    with fitz.open(path) as d:
+        pages = min(len(d), MAX_PAGES)
+    figures_dir = os.path.join(FIGURES_ROOT, session_id, filename)
+    figures = extract_figures_from_pdf(path, figures_dir, max_pages=MAX_PAGES)
+    figures = associate_captions(chunks, figures)
+    for item in chunks + figures:
+        item["doc_name"] = filename
+
+    text_index, text_meta = embed_and_index_text(chunks)
+    image_index, image_meta = embed_and_index_images(figures)
+    scanned = char_count < MIN_TEXT_CHARS_FOR_VALID_DOC
+    add_document(session_id, filename, {
+        "kind": "pdf",
+        "text_index": text_index,
+        "text_meta": text_meta,
+        "bm25": BM25Index([c["text"] for c in text_meta]) if text_meta else None,
+        "image_index": image_index,
+        "image_meta": image_meta,
+        "scanned_warning": scanned,
+        "stats": {"pages": pages, "chars": char_count},
+    })
+    return UploadResponse(
+        doc_name=filename, kind="pdf", pages=pages, chunk_count=len(text_meta),
+        figure_count=len(image_meta), has_text=bool(text_meta), scanned_warning=scanned,
+        ingest_ms=round((time.perf_counter() - t0) * 1000, 1),
+    )
+
+
+def _process_image(session_id: str, filename: str, path: str) -> UploadResponse:
+    t0 = time.perf_counter()
+    figures_dir = os.path.join(FIGURES_ROOT, session_id, filename)
+    os.makedirs(figures_dir, exist_ok=True)
+    target = os.path.join(figures_dir, filename)
+    shutil.copyfile(path, target)
+
+    description = _describe_image(target)
+    chunks = []
+    if description:
+        chunks = [{
+            "chunk_id": "chunk_1", "chunk_index": 0, "page_number": 1, "doc_name": filename,
+            "text": f"Image '{filename}': {description}",
+        }]
+    figure = {
+        "figure_id": "figure_1", "image_path": target, "page_number": 1, "doc_name": filename,
+        "caption": f"Uploaded image: {filename}", "caption_text": description, "source": "upload",
+    }
+    text_index, text_meta = embed_and_index_text(chunks)
+    image_index, image_meta = embed_and_index_images([figure])
+    add_document(session_id, filename, {
+        "kind": "image",
+        "text_index": text_index,
+        "text_meta": text_meta,
+        "bm25": BM25Index([c["text"] for c in text_meta]) if text_meta else None,
+        "image_index": image_index,
+        "image_meta": image_meta,
+        "scanned_warning": False,
+        "stats": {"pages": 1},
+    })
+    return UploadResponse(
+        doc_name=filename, kind="image", pages=1, chunk_count=len(text_meta), figure_count=len(image_meta),
+        has_text=bool(text_meta), ingest_ms=round((time.perf_counter() - t0) * 1000, 1),
+    )
+
+
+def process_single_file(session_id: str, file: UploadFile) -> UploadResponse:
+    filename = _safe_filename(file.filename or "upload")
+    ext = os.path.splitext(filename)[1].lower()
+    if ext != ".pdf" and ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(400, f"Unsupported file type '{ext}'. Upload PDFs or images (PNG, JPG, WEBP, ...).")
+
+    tmp = tempfile.mkdtemp(prefix="mmrag_")
+    path = os.path.join(tmp, filename)
+    try:
+        size = 0
+        with open(path, "wb") as f:
+            while block := file.file.read(1 << 20):
+                size += len(block)
+                if size > MAX_UPLOAD_MB << 20:
+                    raise HTTPException(413, f"{filename} is larger than {MAX_UPLOAD_MB} MB.")
+                f.write(block)
         if ext == ".pdf":
-            char_count = total_extracted_char_count(saved_path, max_pages=MAX_PAGES)
-            scanned_warning = char_count < MIN_TEXT_CHARS_FOR_VALID_DOC
-
-            chunks = extract_text_from_pdf(saved_path, max_pages=MAX_PAGES)
-            figures_dir = os.path.join(FIGURES_ROOT, session_id, filename)
-            figures = extract_figures_from_pdf(saved_path, figures_dir, max_pages=MAX_PAGES)
-            figures = associate_captions(chunks, figures)
-
-            for c in chunks:
-                c["doc_name"] = filename
-            for fig in figures:
-                fig["doc_name"] = filename
-
-            text_index, text_meta = embed_and_index_text(chunks)
-            image_index, image_meta = embed_and_index_images(figures)
-
-            add_document(session_id, filename, {
-                "text_index": text_index,
-                "text_meta": text_meta,
-                "image_index": image_index,
-                "image_meta": image_meta,
-                "scanned_warning": scanned_warning,
-            })
-
-            return UploadResponse(
-                doc_name=filename,
-                chunk_count=len(chunks),
-                figure_count=len(figures),
-                has_text=len(chunks) > 0,
-            )
-        else:
-            # IMAGE FILE HANDLING (PNG, JPG, WEBP, etc.)
-            figures_dir = os.path.join(FIGURES_ROOT, session_id, filename)
-            os.makedirs(figures_dir, exist_ok=True)
-
-            target_img_path = os.path.join(figures_dir, filename)
-            shutil.copyfile(saved_path, target_img_path)
-
-            # Create text chunk for description search
-            text_chunk = {
-                "text": f"Uploaded image document: {filename}. Visual content, diagram, and figures.",
-                "doc_name": filename,
-                "page_number": 1,
-                "modality": "text",
-                "chunk_id": f"{filename}_img_txt_0",
-            }
-            chunks = [text_chunk]
-
-            # Create image figure metadata for CLIP vector search
-            figure_item = {
-                "image_path": target_img_path,
-                "page_number": 1,
-                "caption": f"Uploaded Image Document: {filename}",
-                "doc_name": filename,
-                "modality": "image",
-                "figure_id": f"{filename}_fig_0",
-            }
-            figures = [figure_item]
-
-            text_index, text_meta = embed_and_index_text(chunks)
-            image_index, image_meta = embed_and_index_images(figures)
-
-            add_document(session_id, filename, {
-                "text_index": text_index,
-                "text_meta": text_meta,
-                "image_index": image_index,
-                "image_meta": image_meta,
-                "scanned_warning": False,
-            })
-
-            return UploadResponse(
-                doc_name=filename,
-                chunk_count=1,
-                figure_count=1,
-                has_text=True,
-            )
-
+            return _process_pdf(session_id, filename, path)
+        return _process_image(session_id, filename, path)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(422, f"Could not process {filename}: {e}") from e
     finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @router.post("/upload", response_model=list[UploadResponse])
-def upload_documents(
-    session_id: str = Form(...),
-    files: list[UploadFile] = File(...),
-):
+def upload_documents(request: Request, session_id: str = Form(...), files: list[UploadFile] = File(...),
+                     owner: str = Depends(visitor_id)):
+    require_owner(session_id, owner)
     if not files:
         raise HTTPException(400, "No files uploaded.")
+    check_doc_count(len(get_session(session_id)), len(files))
+    charge(request, owner, "upload", len(files))
+    return [process_single_file(session_id, f) for f in files]
 
-    results: list[UploadResponse] = []
-    for file in files:
-        res = process_single_file(session_id, file)
-        results.append(res)
 
-    return results
+def sample_files() -> list[str]:
+    if not os.path.isdir(SAMPLES_DIR):
+        return []
+    return sorted(f for f in os.listdir(SAMPLES_DIR) if f.lower().endswith(".pdf"))
+
+
+@router.get("/samples")
+def list_samples():
+    """Sample PDFs a visitor can load with one click (the evaluation benchmark)."""
+    return sample_files()
+
+
+@router.post("/samples", response_model=list[UploadResponse])
+def load_samples(session_id: str = Form(...), owner: str = Depends(visitor_id)):
+    require_owner(session_id, owner)
+    names = [n for n in sample_files() if n not in get_session(session_id)]
+    if not names:
+        raise HTTPException(404, "No sample documents available.")
+    check_doc_count(len(get_session(session_id)), len(names))
+    return [_process_pdf(session_id, n, os.path.join(SAMPLES_DIR, n)) for n in names]
 
 
 @router.get("", response_model=DocumentListResponse)
-def get_documents(session_id: str):
-    docs = [DocumentInfo(**d) for d in list_documents(session_id)]
-    return DocumentListResponse(session_id=session_id, documents=docs)
+def get_documents(session_id: str, owner: str = Depends(visitor_id)):
+    require_owner(session_id, owner)
+    return DocumentListResponse(
+        session_id=session_id, documents=[DocumentInfo(**d) for d in list_documents(session_id)]
+    )
 
 
 @router.delete("/{doc_name}")
-def delete_document(doc_name: str, session_id: str):
-    removed = remove_document(session_id, doc_name)
-    if not removed:
+def delete_document(doc_name: str, session_id: str, owner: str = Depends(visitor_id)):
+    require_owner(session_id, owner)
+    if doc_name not in get_session(session_id):
         raise HTTPException(404, f"{doc_name} not found in this session.")
+    remove_document(session_id, doc_name)
     return {"removed": doc_name}

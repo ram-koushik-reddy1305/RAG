@@ -1,27 +1,30 @@
-FROM python:3.10-slim
+FROM python:3.11-slim
 
 WORKDIR /app
-
-# Install system dependencies required for OpenCV / OpenBLAS / PyMuPDF / FAISS
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libgomp1 \
-    libgl1 \
-    libglib2.0-0 \
-    curl \
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements first to leverage Docker layer caching
-COPY requirements.txt backend/requirements-web.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-web.txt
+# CPU-only torch keeps the image ~2 GB smaller than the default CUDA wheel.
+COPY requirements.txt ./
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir -r requirements.txt
 
-# Copy source code
-COPY . .
+COPY backend ./backend
+COPY ingestion ./ingestion
+COPY indexing ./indexing
+COPY retrieval ./retrieval
+COPY generation ./generation
 
-# Set environment variables
-ENV OPENBLAS_NUM_THREADS=1
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONUNBUFFERED=1 \
+    TOKENIZERS_PARALLELISM=false \
+    RAG_DATA_DIR=/app/data \
+    HF_HOME=/app/.cache/huggingface
+
+# Bake model weights into the image so the first request isn't a download.
+RUN python -c "from indexing.embed_text import get_text_model; get_text_model(); \
+from retrieval.rerank import get_reranker; get_reranker(); \
+from indexing.embed_images import get_clip_model; get_clip_model()"
 
 EXPOSE 8000
-
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s CMD curl -fs http://localhost:8000/health || exit 1
 CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
